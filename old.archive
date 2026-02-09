@@ -1,0 +1,272 @@
+// package main
+
+// import (
+// 	"context"
+// 	"fmt"
+// 	"log"
+// 	"os"
+// 	"os/signal"
+// 	"regexp"
+// 	"strings"
+// 	"syscall"
+// 	"time"
+
+// 	"github.com/bwmarrin/discordgo"
+// 	"github.com/joho/godotenv"
+// 	"github.com/sashabaranov/go-openai"
+// )
+
+// var (
+// 	botToken            string                                        // Discord bot token
+// 	modelName           string                                        // AI model name
+// 	systemPrompt        string                                        // system prompt for AI
+// 	aiClient            *openai.Client                                // LM Studio client
+// 	startTime           time.Time                                     // bot start time
+// 	conversationHistory map[string][]openai.ChatCompletionMessage     // per-channel history
+// 	messageCount        map[string]int                                // per-channel message count
+// 	maxMessages         int                                       = 5 // Auto-clear after this many messages
+// 	botID               string                                        // bot's user ID
+// 	activeChannels      map[string]bool                               // tracks which channels the bot is active in
+// )
+
+// func main() {
+// 	// Load environment variables
+// 	if err := godotenv.Load(); err != nil {
+// 		log.Println("No .env file found, using environment variables")
+// 	}
+
+// 	botToken = os.Getenv("BOT_TOKEN")
+// 	lmStudioURL := os.Getenv("LM_STUDIO_URL")
+// 	modelName = os.Getenv("MODEL_NAME")
+// 	systemPrompt = os.Getenv("SYSTEM_PROMPT")
+
+// 	if botToken == "" {
+// 		log.Fatal("BOT_TOKEN is required")
+// 	}
+// 	if lmStudioURL == "" {
+// 		lmStudioURL = "http://127.0.0.1:1234/v1"
+// 	}
+// 	if modelName == "" {
+// 		log.Fatal("MODEL_NAME is required")
+// 	}
+// 	if systemPrompt == "" {
+// 		systemPrompt = "Create brownie recipes"
+// 	}
+
+// 	// Initialize LM Studio client
+// 	config := openai.DefaultConfig("lm-studio")
+// 	config.BaseURL = lmStudioURL
+// 	aiClient = openai.NewClientWithConfig(config)
+
+// 	// Record start time
+// 	startTime = time.Now()
+
+// 	// Initialize maps
+// 	conversationHistory = make(map[string][]openai.ChatCompletionMessage)
+// 	messageCount = make(map[string]int)
+// 	activeChannels = make(map[string]bool)
+
+// 	// Create Discord session
+// 	dg, err := discordgo.New("Bot " + botToken)
+// 	if err != nil {
+// 		log.Fatal("Error creating Discord session:", err)
+// 	}
+
+// 	// Register message handler
+// 	dg.AddHandler(messageCreate)
+
+// 	// Set intent to receive message events
+// 	dg.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages | discordgo.IntentsMessageContent
+
+// 	// Open connection
+// 	err = dg.Open()
+// 	if err != nil {
+// 		log.Fatal("Error opening connection:", err)
+// 	}
+// 	defer dg.Close()
+
+// 	user, err := dg.User("@me")
+// 	if err != nil {
+// 		log.Fatal("Error getting user info:", err)
+// 	}
+// 	botID = user.ID
+
+// 	log.Printf("Bot is now running as %s#%s", user.Username, user.Discriminator)
+// 	log.Printf("Using AI model: %s", modelName)
+// 	log.Printf("Send '!estart' in any channel to activate the bot")
+// 	log.Printf("Start time: %s", startTime.Format(time.RFC3339))
+// 	log.Println("Press CTRL-C to exit")
+
+// 	// Wait for interrupt signal
+// 	sc := make(chan os.Signal, 1)
+// 	signal.Notify(sc, syscall.SIGINT, syscall.SIGTERM, os.Interrupt)
+// 	<-sc
+// }
+
+// func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
+// 	// Ignore messages from before bot started
+// 	if m.Timestamp.Before(startTime) {
+// 		return
+// 	}
+
+// 	// Ignore messages from this bot itself (but allow other bots)
+// 	if m.Author.ID == botID {
+// 		return
+// 	}
+
+// 	// Check for start command
+// 	if strings.TrimSpace(m.Content) == "!estart" {
+// 		activeChannels[m.ChannelID] = true
+// 		// Initialize conversation history for this channel
+// 		conversationHistory[m.ChannelID] = []openai.ChatCompletionMessage{
+// 			{
+// 				Role:    openai.ChatMessageRoleSystem,
+// 				Content: systemPrompt,
+// 			},
+// 		}
+// 		messageCount[m.ChannelID] = 0
+// 		_, err := s.ChannelMessageSendReply(m.ChannelID, "Bot activated in this channel! Use !stop to deactivate, !clear to reset context.", m.Reference())
+// 		if err != nil {
+// 			log.Printf("Error sending message: %v", err)
+// 		}
+// 		log.Printf("Bot activated in channel: %s", m.ChannelID)
+// 		return
+// 	}
+
+// 	// Check for stop command
+// 	if strings.TrimSpace(m.Content) == "!estop" {
+// 		if activeChannels[m.ChannelID] {
+// 			delete(activeChannels, m.ChannelID)
+// 			delete(conversationHistory, m.ChannelID)
+// 			delete(messageCount, m.ChannelID)
+// 			_, err := s.ChannelMessageSendReply(m.ChannelID, "Bot deactivated in this channel.", m.Reference())
+// 			if err != nil {
+// 				log.Printf("Error sending message: %v", err)
+// 			}
+// 			log.Printf("Bot deactivated in channel: %s", m.ChannelID)
+// 		}
+// 		return
+// 	}
+
+// 	// Only respond in active channels
+// 	if !activeChannels[m.ChannelID] {
+// 		return
+// 	}
+
+// 	log.Printf("Received message from %s in channel %s: %s", m.Author.Username, m.ChannelID, m.Content)
+
+// 	// Check for clear context command
+// 	if strings.TrimSpace(m.Content) == "!eclear" {
+// 		// Reset conversation history to just the system prompt
+// 		conversationHistory[m.ChannelID] = []openai.ChatCompletionMessage{
+// 			{
+// 				Role:    openai.ChatMessageRoleSystem,
+// 				Content: systemPrompt,
+// 			},
+// 		}
+// 		messageCount[m.ChannelID] = 0
+// 		_, err := s.ChannelMessageSendReply(m.ChannelID, "Conversation context cleared!", m.Reference())
+// 		if err != nil {
+// 			log.Printf("Error sending message: %v", err)
+// 		}
+// 		log.Println("Conversation context cleared")
+// 		return
+// 	}
+
+// 	// Auto-clear if message count exceeds limit
+// 	if messageCount[m.ChannelID] >= maxMessages {
+// 		conversationHistory[m.ChannelID] = []openai.ChatCompletionMessage{
+// 			{
+// 				Role:    openai.ChatMessageRoleSystem,
+// 				Content: systemPrompt,
+// 			},
+// 		}
+// 		messageCount[m.ChannelID] = 0
+// 		log.Printf("Auto-cleared conversation context after %d messages", maxMessages)
+// 	}
+
+// 	// Add user message to conversation history
+// 	conversationHistory[m.ChannelID] = append(conversationHistory[m.ChannelID], openai.ChatCompletionMessage{
+// 		Role:    openai.ChatMessageRoleUser,
+// 		Content: m.Content,
+// 	})
+
+// 	// Show typing indicator
+// 	err := s.ChannelTyping(m.ChannelID)
+// 	if err != nil {
+// 		log.Printf("Error showing typing indicator: %v", err)
+// 	}
+
+// 	// Generate AI response
+// 	response, err := generateAIResponse(m.ChannelID)
+// 	if err != nil {
+// 		log.Printf("Error generating AI response: %v", err)
+// 		// Remove the failed user message from history to prevent context corruption
+// 		if len(conversationHistory[m.ChannelID]) > 1 {
+// 			conversationHistory[m.ChannelID] = conversationHistory[m.ChannelID][:len(conversationHistory[m.ChannelID])-1]
+// 		}
+// 		_, _ = s.ChannelMessageSendReply(m.ChannelID, "Sorry, I encountered an error generating a response.", m.Reference())
+// 		return
+// 	}
+
+// 	// Add assistant response to conversation history
+// 	conversationHistory[m.ChannelID] = append(conversationHistory[m.ChannelID], openai.ChatCompletionMessage{
+// 		Role:    openai.ChatMessageRoleAssistant,
+// 		Content: response,
+// 	})
+
+// 	// Increment message counter (counts pairs of user+assistant messages)
+// 	messageCount[m.ChannelID]++
+
+// 	// Truncate message if it exceeds Discord's limit (2000 characters)
+// 	if len(response) > 2000 {
+// 		response = response[:1997] + "..."
+// 	}
+
+// 	// Send response as a reply
+// 	_, err = s.ChannelMessageSendReply(m.ChannelID, response, m.Reference())
+// 	if err != nil {
+// 		log.Printf("Error sending message: %v", err)
+// 		return
+// 	}
+
+// 	log.Printf("Sent AI response: %s", response)
+// }
+
+// func generateAIResponse(channelID string) (string, error) {
+// 	ctx := context.Background()
+
+// 	// Validate conversation history
+// 	if len(conversationHistory[channelID]) == 0 {
+// 		return "", fmt.Errorf("conversation history is empty")
+// 	}
+
+// 	req := openai.ChatCompletionRequest{
+// 		Model:       modelName,
+// 		Messages:    conversationHistory[channelID],
+// 		MaxTokens:   500,
+// 		Temperature: 0.7,
+// 	}
+
+// 	resp, err := aiClient.CreateChatCompletion(ctx, req)
+// 	if err != nil {
+// 		return "", fmt.Errorf("failed to generate completion: %w", err)
+// 	}
+
+// 	if len(resp.Choices) == 0 {
+// 		return "", fmt.Errorf("no completion choices returned")
+// 	}
+
+// 	response := strings.TrimSpace(resp.Choices[0].Message.Content)
+
+// 	// Remove thinking blocks (text between <think> and </think> tags)
+// 	thinkRegex := regexp.MustCompile(`(?s)<think>.*?</think>`)
+// 	response = thinkRegex.ReplaceAllString(response, "")
+// 	response = strings.TrimSpace(response)
+
+// 	if response == "" {
+// 		return "I'm not sure how to respond to that.", nil
+// 	}
+
+// 	return response, nil
+// }
